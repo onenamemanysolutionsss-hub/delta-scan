@@ -27,6 +27,7 @@ jobs:
           path: telegram_sent_signals.json
           key: sent-${{ github.run_id }}
           restore-keys: sent-
+      - run: echo "SCAN_START=$(date +%s)" >> "$GITHUB_ENV"
       - run: python scanner.py
         env:
           MPLBACKEND: Agg
@@ -45,5 +46,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sleep $(( 300 - $(date +%s) % 300 + 10 ))
+          now=$(date +%s)
+          # Scan ke dauran naya 5M mark nikal gaya ho to turant, warna mark tak ruko
+          if (( now / 300 == ${SCAN_START:-$now} / 300 )); then sleep $(( 300 - now % 300 + 10 )); fi
           gh workflow run scan.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
