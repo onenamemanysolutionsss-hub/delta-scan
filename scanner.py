@@ -728,7 +728,7 @@ def run_scan_once():
     except Exception as e:
         display(HTML(f"<b style='color:#d33f49;font:16px system-ui'>Delta API se coin list nahi mili: {e!r}<br>Internet check kijiye aur thodi der baad dobara Run kijiye.</b>"))
         raise SystemExit(1)
-    now = int(time.time()); FUNNEL_CUT[0] = scan_start(now); board = display(summary(0, len(symbols), 0, 0, 0, 0), display_id=True); rows, main_n, near_n, missing, errors, shown, seq_n, shown_by = ([], 0, 0, 0, 0, 0, 0, {})
+    now = int(time.time()); FUNNEL_CUT[0] = scan_start(now); board = display(summary(0, len(symbols), 0, 0, 0, 0), display_id=True) or type('Board', (), {'update': lambda self, *_: None})(); rows, main_n, near_n, missing, errors, shown, seq_n, shown_by = ([], 0, 0, 0, 0, 0, 0, {})
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futs = {pool.submit(scan_symbol, s, now): s for s in symbols}
         for k, fu in enumerate(as_completed(futs), 1):
