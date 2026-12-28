@@ -1,44 +1,82 @@
-import requests, json, os, html; TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip(); TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '').strip(); TELEGRAM_STATE_FILE = 'telegram_sent_signals.json'
+import requests, json, os, html, base64, time; TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '').strip(); TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '').strip(); TELEGRAM_STATE_FILE = 'telegram_sent_signals.json'
 if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
     raise SystemExit('GitHub Secrets mein TELEGRAM_BOT_TOKEN aur TELEGRAM_CHAT_ID daalein.')
 
-def send_telegram_alerts(signal_df):
-    """Send each new signal text and its saved chart screenshot to Telegram."""
-    if signal_df is None or signal_df.empty:
-        print('Telegram: is scan mein koi signal nahi mila.'); return
+def _load_telegram_state():
+    """State: {signal key: {'text_sent', 'photo_sent', pending message/photo}}."""
     try:
         with open(TELEGRAM_STATE_FILE, 'r', encoding='utf-8') as f:
-            sent_keys = set(json.load(f))
-    except (FileNotFoundError, json.JSONDecodeError, TypeError):
-        sent_keys = set()
-    sent_count = 0
-    for _, row in signal_df.iterrows():
+            data = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    if isinstance(data, list):  # purana format: sirf bheje hue keys
+        return {k: {'text_sent': True, 'photo_sent': True} for k in data}
+    return data
+
+def _save_telegram_state(state):
+    tmp = TELEGRAM_STATE_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(state, f, ensure_ascii=False)
+    os.replace(tmp, TELEGRAM_STATE_FILE)
+
+def _read_shot(path):
+    """Screenshot ko base64 mein lao; file missing ya khali ho to ''."""
+    try:
+        with open(path, 'rb') as f:
+            return base64.b64encode(f.read()).decode('ascii')
+    except OSError:
+        return ''
+
+def _telegram_post(method, **kwargs):
+    """Returns (ok, retry_after_seconds). Token kabhi print nahi hota."""
+    try:
+        response = requests.post(f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}', **kwargs)
+        result = response.json()
+        if response.ok and result.get('ok'):
+            return True, 0
+        print(f"Telegram {method} error: {result.get('error_code')} {result.get('description')}")
+        return False, int((result.get('parameters') or {}).get('retry_after', 0))
+    except Exception as exc:
+        print(f'Telegram {method} failed: {type(exc).__name__}')
+        return False, 0
+
+def send_telegram_alerts(signal_df):
+    """Text aur screenshot alag track hote hain; screenshot fail ho to agle scan mein sirf wahi dobara."""
+    state = _load_telegram_state()
+    rows = [] if signal_df is None or signal_df.empty else [row for _, row in signal_df.iterrows()]
+    for row in rows:
         key = '|'.join((str(row.get(k, '')) for k in ['Coin', 'Signal Type', 'Side', 'Rejection IST']))
-        if key in sent_keys:
+        entry = state.get(key)
+        if entry is None:
+            coin = html.escape(str(row.get('Coin', '-')))
+            entry = state[key] = {'text_sent': False, 'photo_sent': False, 'msg': f"DELTA SCANNER SIGNAL\nType: {html.escape(str(row.get('Signal Type', '-')))}\nCoin: <code>{coin}</code>\nSide: {html.escape(str(row.get('Side', '-')))}\nStructure: {html.escape(str(row.get('Structure', '-')))}\nMatch: {html.escape(str(row.get('Match%', '-')))}%\nLevel: {html.escape(str(row.get('Level', '-')))}\nRejection: {html.escape(str(row.get('Rejection IST', '-')))}\nSignal: {html.escape(str(row.get('Signal IST', '-')))}\nScanner alert only — no order placed.", 'caption': f"<code>{coin}</code> | {html.escape(str(row.get('Signal Type', '-')))} | {html.escape(str(row.get('Structure', '-')))} | {html.escape(str(row.get('Side', '-')))}"}
+        if not entry['photo_sent']:
+            entry['photo'] = _read_shot(str(row.get('Image', ''))) or entry.get('photo', '')
+    done = 0
+    for key, entry in state.items():
+        if entry['photo_sent']:
             continue
-        coin = html.escape(str(row.get('Coin', '-'))); msg = f"DELTA SCANNER SIGNAL\nType: {html.escape(str(row.get('Signal Type', '-')))}\nCoin: <code>{coin}</code>\nSide: {html.escape(str(row.get('Side', '-')))}\nStructure: {html.escape(str(row.get('Structure', '-')))}\nMatch: {html.escape(str(row.get('Match%', '-')))}%\nLevel: {html.escape(str(row.get('Level', '-')))}\nRejection: {html.escape(str(row.get('Rejection IST', '-')))}\nSignal: {html.escape(str(row.get('Signal IST', '-')))}\nScanner alert only — no order placed."; api_base = f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}'
-        try:
-            text_response = requests.post(f'{api_base}/sendMessage', data={'chat_id': TELEGRAM_CHAT_ID, 'text': msg, 'parse_mode': 'HTML'}, timeout=20); text_result = text_response.json()
-            if not text_response.ok or not text_result.get('ok'):
-                print('Telegram text error:', text_result); continue
-            sent_keys.add(key); sent_count += 1
-            with open(TELEGRAM_STATE_FILE, 'w', encoding='utf-8') as f:
-                json.dump(sorted(sent_keys), f)
-            image_path = str(row.get('Image', ''))
-            if image_path and os.path.isfile(image_path):
-                caption = f"<code>{coin}</code> | {html.escape(str(row.get('Signal Type', '-')))} | {html.escape(str(row.get('Structure', '-')))} | {html.escape(str(row.get('Side', '-')))}"
-                with open(image_path, 'rb') as photo_file:
-                    photo_response = requests.post(f'{api_base}/sendPhoto', data={'chat_id': TELEGRAM_CHAT_ID, 'caption': caption, 'parse_mode': 'HTML'}, files={'photo': photo_file}, timeout=60)
-                photo_result = photo_response.json()
-                if not photo_response.ok or not photo_result.get('ok'):
-                    print('Telegram photo error:', photo_result); continue
-            else:
-                print(f"Telegram: screenshot file missing for {row.get('Coin', '-')}: {image_path}"); continue
-        except Exception as exc:
-            print(f"Telegram send failed for {row.get('Coin', '-')}: {exc}")
-        with open(TELEGRAM_STATE_FILE, 'w', encoding='utf-8') as f:
-            json.dump(sorted(sent_keys), f, ensure_ascii=False, indent=2)
-    print(f'Telegram: {sent_count} new signal(s) sent with screenshot; duplicates skipped.')
+        if not entry['text_sent']:
+            ok, _ = _telegram_post('sendMessage', data={'chat_id': TELEGRAM_CHAT_ID, 'text': entry['msg'], 'parse_mode': 'HTML'}, timeout=20)
+            if not ok:
+                continue
+            entry['text_sent'] = True
+            _save_telegram_state(state)
+        if not entry.get('photo'):
+            print(f'Telegram: screenshot missing/khali, pending: {key}')
+            continue
+        for attempt in range(1, 4):
+            ok, retry_after = _telegram_post('sendPhoto', data={'chat_id': TELEGRAM_CHAT_ID, 'caption': entry['caption'], 'parse_mode': 'HTML'}, files={'photo': ('chart.png', base64.b64decode(entry['photo']), 'image/png')}, timeout=60)
+            if ok:
+                state[key] = {'text_sent': True, 'photo_sent': True}
+                _save_telegram_state(state)
+                done += 1
+                break
+            if attempt < 3:
+                time.sleep(min(retry_after or 2 * attempt, 30))
+    _save_telegram_state(state)
+    pending = sum(1 for e in state.values() if not e['photo_sent'])
+    print(f'Telegram: {done} signal(s) fully delivered; {pending} pending; duplicates skipped.')
 
 def show_copy_tokens(signal_df):
     """Signal wale tokens: tap karte hi copy."""

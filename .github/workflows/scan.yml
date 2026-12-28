@@ -6,6 +6,11 @@ on:
 
 concurrency:
   group: delta-scan
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   scan:
@@ -32,3 +37,13 @@ jobs:
         with:
           path: telegram_sent_signals.json
           key: sent-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # GitHub ka cron late/miss hota hai, isliye har run agla run khud shuru karta hai.
+      # Band karne ke liye: Actions > delta-scan > ... > Disable workflow
+      - name: Start next run at the next 5-minute mark
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep $(( 300 - $(date +%s) % 300 + 10 ))
+          gh workflow run scan.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
