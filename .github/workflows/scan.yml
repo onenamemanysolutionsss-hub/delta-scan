@@ -1,0 +1,34 @@
+name: delta-scan
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: delta-scan
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests numpy pandas matplotlib ipython
+      - uses: actions/cache/restore@v4
+        with:
+          path: telegram_sent_signals.json
+          key: sent-${{ github.run_id }}
+          restore-keys: sent-
+      - run: python scanner.py
+        env:
+          MPLBACKEND: Agg
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('telegram_sent_signals.json') != ''
+        with:
+          path: telegram_sent_signals.json
+          key: sent-${{ github.run_id }}-${{ github.run_attempt }}
