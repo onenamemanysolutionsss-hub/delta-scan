@@ -2,16 +2,35 @@ import requests, json, os, html, base64, time; TELEGRAM_BOT_TOKEN = os.environ.g
 if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
     raise SystemExit('GitHub Secrets mein TELEGRAM_BOT_TOKEN aur TELEGRAM_CHAT_ID daalein.')
 
+def _valid_shot(b64):
+    """True sirf tab jab base64 sahi ho aur andar PNG image ho."""
+    try:
+        return base64.b64decode(b64, validate=True).startswith(b'\x89PNG\r\n\x1a\n')
+    except (ValueError, TypeError):
+        return False
+
 def _load_telegram_state():
     """State: {signal key: {'text_sent', 'photo_sent', pending message/photo}}."""
     try:
         with open(TELEGRAM_STATE_FILE, 'r', encoding='utf-8') as f:
             data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+        if isinstance(data, list):  # purana format: sirf bheje hue keys
+            return {str(k): {'text_sent': True, 'photo_sent': True} for k in data}
+        if not isinstance(data, dict):
+            raise ValueError('state dict nahi hai')
+    except FileNotFoundError:
         return {}
-    if isinstance(data, list):  # purana format: sirf bheje hue keys
-        return {k: {'text_sent': True, 'photo_sent': True} for k in data}
-    return data
+    except ValueError as exc:  # JSONDecodeError aur UnicodeDecodeError dono
+        print(f'Telegram state kharab hai, nayi state se shuru ({type(exc).__name__}). Purane alert dobara aa sakte hain.')
+        os.replace(TELEGRAM_STATE_FILE, TELEGRAM_STATE_FILE + '.corrupt')
+        return {}
+    state = {}
+    for key, e in data.items():
+        if isinstance(e, dict) and (e.get('photo_sent') or (isinstance(e.get('caption'), str) and (e.get('text_sent') or isinstance(e.get('msg'), str)))):
+            state[key] = {**e, 'text_sent': bool(e.get('text_sent')), 'photo_sent': bool(e.get('photo_sent'))}
+        else:
+            print(f'Telegram state: kharab entry hata di: {key}')
+    return state
 
 def _save_telegram_state(state):
     tmp = TELEGRAM_STATE_FILE + '.tmp'
@@ -23,7 +42,8 @@ def _read_shot(path):
     """Screenshot ko base64 mein lao; file missing ya khali ho to ''."""
     try:
         with open(path, 'rb') as f:
-            return base64.b64encode(f.read()).decode('ascii')
+            shot = base64.b64encode(f.read()).decode('ascii')
+        return shot if _valid_shot(shot) else ''
     except OSError:
         return ''
 
@@ -62,8 +82,9 @@ def send_telegram_alerts(signal_df):
                 continue
             entry['text_sent'] = True
             _save_telegram_state(state)
-        if not entry.get('photo'):
-            print(f'Telegram: screenshot missing/khali, pending: {key}')
+        if not _valid_shot(entry.get('photo')):
+            entry.pop('photo', None)
+            print(f'Telegram: screenshot missing/khali/kharab, pending: {key}')
             continue
         for attempt in range(1, 4):
             ok, retry_after = _telegram_post('sendPhoto', data={'chat_id': TELEGRAM_CHAT_ID, 'caption': entry['caption'], 'parse_mode': 'HTML'}, files={'photo': ('chart.png', base64.b64decode(entry['photo']), 'image/png')}, timeout=60)

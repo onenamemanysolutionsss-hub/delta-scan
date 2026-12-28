@@ -8,6 +8,10 @@ on:
         description: "Telegram test bhejo, phir jaan-boojh kar fail karo"
         type: boolean
         default: false
+      hangtest:
+        description: "Scan ki jagah 10 min atko (8-min timeout test)"
+        type: boolean
+        default: false
 
 concurrency:
   group: delta-scan
@@ -43,9 +47,11 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID }}
       - run: echo "SCAN_START=$(date +%s)" >> "$GITHUB_ENV"
-      - run: python scanner.py
+      - run: |
+          if [ "$HANGTEST" = "true" ]; then sleep 600; else python scanner.py; fi
         timeout-minutes: 8   # atka scan step fail ho, poora job cancel na ho
         env:
+          HANGTEST: ${{ inputs.hangtest }}
           MPLBACKEND: Agg
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID }}
@@ -65,8 +71,9 @@ jobs:
           now=$(date +%s)
           # Scan ke dauran naya 5M mark nikal gaya ho to turant, warna mark tak ruko
           if (( now / 300 == ${SCAN_START:-$now} / 300 )); then sleep $(( 300 - now % 300 + 10 )); fi
-          for i in 1 2 3; do
+          for wait in 10 20 30 40 50 0; do
             gh workflow run scan.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" && exit 0
-            sleep 20
+            sleep $wait
           done
+          echo "::error::Agla run shuru nahi hua; ab GitHub cron chain ko dobara chalu karega"
           exit 1
