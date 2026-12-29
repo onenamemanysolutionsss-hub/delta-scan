@@ -13,16 +13,41 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  group: delta-scan
-  cancel-in-progress: false
-
 permissions:
   contents: read
   actions: write
 
 jobs:
+  # Cron sirf watchdog hai: chain band ho to use dobara shuru karta hai. Concurrency group mein nahi,
+  # isliye scheduled run "pending" reh kar cancel nahi hota.
+  watchdog:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restart chain if it stopped
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          active=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scan.yml --event workflow_dispatch --limit 20 \
+            --json status --jq '[.[] | select(.status != "completed")] | length') || active=unknown
+          echo "Active chain runs: $active"
+          if [ "$active" != "unknown" ] && [ "$active" -gt 0 ]; then
+            echo "Chain chal rahi hai, kuch nahi karna."
+            exit 0
+          fi
+          for wait in 10 20 30 0; do
+            gh workflow run scan.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" && exit 0
+            sleep "$wait"
+          done
+          echo "::error::Chain restart nahi ho payi"
+          exit 1
+
   scan:
+    if: github.event_name != 'schedule'
+    concurrency:
+      group: delta-scan
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

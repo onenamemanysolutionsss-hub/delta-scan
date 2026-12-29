@@ -14,8 +14,9 @@ def _load_telegram_state():
     try:
         with open(TELEGRAM_STATE_FILE, 'r', encoding='utf-8') as f:
             data = json.load(f)
-        if isinstance(data, list):  # purana format: sirf bheje hue keys
-            return {str(k): {'text_sent': True, 'photo_sent': True} for k in data}
+        if isinstance(data, list):  # purana format: sirf text bhejne ka record; photo ka saboot nahi
+            # caption '' taaki purana code (rollback) bhi entry rakhe aur text dobara na bheje
+            return {str(k): {'text_sent': True, 'photo_sent': False, 'photo_unknown': True, 'caption': ''} for k in data}
         if not isinstance(data, dict):
             raise ValueError('state dict nahi hai')
     except FileNotFoundError:
@@ -70,11 +71,11 @@ def send_telegram_alerts(signal_df):
         if entry is None:
             coin = html.escape(str(row.get('Coin', '-')))
             entry = state[key] = {'text_sent': False, 'photo_sent': False, 'msg': f"DELTA SCANNER SIGNAL\nType: {html.escape(str(row.get('Signal Type', '-')))}\nCoin: <code>{coin}</code>\nSide: {html.escape(str(row.get('Side', '-')))}\nStructure: {html.escape(str(row.get('Structure', '-')))}\nMatch: {html.escape(str(row.get('Match%', '-')))}%\nLevel: {html.escape(str(row.get('Level', '-')))}\nRejection: {html.escape(str(row.get('Rejection IST', '-')))}\nSignal: {html.escape(str(row.get('Signal IST', '-')))}\nScanner alert only — no order placed.", 'caption': f"<code>{coin}</code> | {html.escape(str(row.get('Signal Type', '-')))} | {html.escape(str(row.get('Structure', '-')))} | {html.escape(str(row.get('Side', '-')))}"}
-        if not entry['photo_sent']:
+        if not entry['photo_sent'] and not entry.get('photo_unknown'):
             entry['photo'] = _read_shot(str(row.get('Image', ''))) or entry.get('photo', '')
     done = 0
     for key, entry in state.items():
-        if entry['photo_sent']:
+        if entry['photo_sent'] or entry.get('photo_unknown'):
             continue
         if not entry['text_sent']:
             ok, _ = _telegram_post('sendMessage', data={'chat_id': TELEGRAM_CHAT_ID, 'text': entry['msg'], 'parse_mode': 'HTML'}, timeout=20)
@@ -96,7 +97,10 @@ def send_telegram_alerts(signal_df):
             if attempt < 3:
                 time.sleep(min(retry_after or 2 * attempt, 30))
     _save_telegram_state(state)
-    pending = sum(1 for e in state.values() if not e['photo_sent'])
+    pending = sum(1 for e in state.values() if not e['photo_sent'] and not e.get('photo_unknown'))
+    unknown = sum(1 for e in state.values() if e.get('photo_unknown'))
+    if unknown:
+        print(f'Telegram: {unknown} purane record ka screenshot status unknown (dobara nahi bheja jayega).')
     print(f'Telegram: {done} signal(s) fully delivered; {pending} pending; duplicates skipped.')
 
 def show_copy_tokens(signal_df):
