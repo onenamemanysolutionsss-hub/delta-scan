@@ -148,13 +148,37 @@ def run_scan_once():
     for d_ in (OUT_MAIN, OUT_NEAR):
         shutil.rmtree(d_, ignore_errors=True); os.makedirs(d_)
 
+    # 8-min step limit ke andar rehne ke liye: 300s ke baad retry nahi, 360s ke baad naya coin / 5M search nahi
+    T0 = time.time(); RETRY_UNTIL, STOP_AT = (T0 + 300, T0 + 360); RETRY_WAITS = (2, 4, 8); PARTIAL = {}
+
     def api_get(path, params):
-        for attempt in range(4):
-            r = requests.get(BASE + path, params=params, timeout=20)
-            if r.status_code != 429 and r.status_code < 500:
+        """429 / 5xx / connection error / timeout par retry (2, 4, 8s ya Retry-After). Baaki 4xx par retry nahi."""
+        for attempt in range(len(RETRY_WAITS) + 1):
+            r, error, header = (None, None, None)
+            try:
+                r = requests.get(BASE + path, params=params, timeout=20)
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                error = e
+            if r is not None:
+                if r.status_code != 429 and r.status_code < 500:
+                    break
+                header = (getattr(r, 'headers', None) or {}).get('Retry-After')
+            if attempt == len(RETRY_WAITS):
                 break
-            time.sleep(3 * (attempt + 1))
-        r.raise_for_status(); return r.json().get('result') or []
+            wait = RETRY_WAITS[attempt]
+            try:
+                wait = max(wait, float(header))
+            except (TypeError, ValueError):
+                pass
+            if time.time() + wait >= RETRY_UNTIL:
+                break
+            time.sleep(wait)
+        if error is not None:
+            raise error
+        r.raise_for_status(); data = r.json()
+        if data.get('success') is False:
+            raise RuntimeError(f"Delta success=false: {str(data.get('error'))[:200]}")
+        return data.get('result') or []
 
     def history_1h(symbol, start, end):
         rows, t = ([], start)
@@ -625,8 +649,12 @@ def run_scan_once():
         return detect(h, s, require_confirmation=require_confirmation) + detect_trend(h, s, require_confirmation=require_confirmation) + detect_level(h, s, require_confirmation=require_confirmation) + [x for n_ma in MA_LIST for x in detect_ma(h, s, n_ma, require_confirmation=require_confirmation)] + [x for n_ma in MA_LIST for x in detect_retest(h, s, n_ma, require_confirmation=require_confirmation)] + detect_trendpb(h, s, require_confirmation=require_confirmation)
 
     def scan_symbol(sym, now):
+        if time.time() >= STOP_AT:
+            raise TimeoutError('scan time limit, coin scan nahi hua')
         h = history_1h(sym, now - (DAYS * 24 + 120) * SEC_1H, now)
-        if h is None or len(h) < 150:
+        if h is None:
+            raise RuntimeError('khali candle response')
+        if len(h) < 150:
             return (sym, None, None)
         h.attrs['sym'] = sym; cut = scan_start(now); res = []; m5_cache = {}
         for s in (-1, 1):
@@ -650,7 +678,13 @@ def run_scan_once():
                 key = (s, int(f5['rej_i']))
                 if key in m5_cache:
                     continue
-                m5, g = m5_cache[key] = first_5m_signal(sym, s, rej_close, now)
+                try:
+                    if time.time() >= STOP_AT:
+                        raise TimeoutError('scan time limit')
+                    m5, g = m5_cache[key] = first_5m_signal(sym, s, rej_close, now)
+                except Exception as e:
+                    PARTIAL[sym] = f'5M search fail: {e!r}'; m5_cache[key] = (None, None)
+                    continue
                 if g is None:
                     continue
                 sig = {k: v for k, v in f5.items() if k not in ('retrace', 'd2_d1', 'depth_atr', 'ma_n', 'n_touch')}
@@ -790,7 +824,9 @@ def run_scan_once():
         symbols = get_symbols()
     except Exception as e:
         display(HTML(f"<b style='color:#d33f49;font:16px system-ui'>Delta API se coin list nahi mili: {e!r}<br>Internet check kijiye aur thodi der baad dobara Run kijiye.</b>"))
+        print(f'SCAN STATUS: FAILED | coin list unavailable: {e!r}')
         raise SystemExit(1)
+    failed, skipped, sig_failed, scanned = ({}, [], [], 0)
     now = int(time.time()); FUNNEL_CUT[0] = scan_start(now); board = display(summary(0, len(symbols), 0, 0, 0, 0), display_id=True) or type('Board', (), {'update': lambda self, *_: None})(); rows, main_n, near_n, missing, errors, shown, seq_n, shown_by = ([], 0, 0, 0, 0, 0, 0, {})
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futs = {pool.submit(scan_symbol, s, now): s for s in symbols}
@@ -799,33 +835,40 @@ def run_scan_once():
                 sym, h, res = fu.result()
             except Exception as e:
                 errors += 1
+                failed[futs[fu]] = repr(e)
                 LAST_ERROR[0] = f'{futs[fu]}: {e!r}'
                 board.update(summary(k, len(symbols), main_n, near_n, missing, errors))
                 continue
             if res is None:
-                missing += 1
+                missing += 1; skipped.append(sym)
             else:
+                scanned += 1
                 for f in res:
-                    is_main = f['score'] >= MATCH_MIN; folder = OUT_MAIN if is_main else OUT_NEAR; side = 'LONG' if f['s'] == 1 else 'SHORT'; signal_type = f.get('signal_type', '1H'); signal_ts = int(f.get('signal_time', int(h['time'].iloc[f['conf_i']]) + SEC_1H)); stamp = ist(signal_ts, '%d%b_%H%M'); tag = {'TRENDLINE': 'TL', 'LEVEL': 'LVL'}.get(f['kind'], f['kind'] if f['kind'] != 'WAVE' and f['kind'] in STRUCT_ORDER else 'WAVE'); seq_n += 1; os.makedirs(os.path.join(folder, f['kind']), exist_ok=True)
-                    if signal_type == '5M':
-                        path = os.path.join(folder, '5M_CONFIRM', f['kind'], f"{seq_n:04d}_{int(f['score'])}_{sym}_{side}_{tag}_{stamp}_5M.png"); os.makedirs(os.path.dirname(path), exist_ok=True)
-                        try:
-                            saved = draw_5m_confirmation(sym, h, f, (main_n if is_main else near_n) + 1, f['_m5'], path); how = 'separate 1H+5M confirmation screenshot' if saved else 'FAIL'
-                        except Exception as e:
-                            LAST_ERROR[0] = f'5M confirmation chart {sym}: {e!r}'
-                            saved, how = (False, 'FAIL')
-                    else:
-                        path = os.path.join(folder, f['kind'], f"{seq_n:04d}_{int(f['score'])}_{sym}_{side}_{tag}_{stamp}.png"); saved, how = save_shot(sym, h, f, (main_n if is_main else near_n) + 1, path)
-                    if saved and is_main and (shown_by.get(f['kind'], 0) < MAX_SHOW_PER):
-                        shown_by[f['kind']] = shown_by.get(f['kind'], 0) + 1; display(HTML(f"<b style='font:16px system-ui'>{sym} &middot; {side} &middot; {f['kind']} &middot; Match {f['score']:.0f}%</b>")); display(Image(filename=path))
-                    if not saved:
+                    try:
+                        is_main = f['score'] >= MATCH_MIN; folder = OUT_MAIN if is_main else OUT_NEAR; side = 'LONG' if f['s'] == 1 else 'SHORT'; signal_type = f.get('signal_type', '1H'); signal_ts = int(f.get('signal_time', int(h['time'].iloc[f['conf_i']]) + SEC_1H)); stamp = ist(signal_ts, '%d%b_%H%M'); tag = {'TRENDLINE': 'TL', 'LEVEL': 'LVL'}.get(f['kind'], f['kind'] if f['kind'] != 'WAVE' and f['kind'] in STRUCT_ORDER else 'WAVE'); seq_n += 1; os.makedirs(os.path.join(folder, f['kind']), exist_ok=True)
+                        if signal_type == '5M':
+                            path = os.path.join(folder, '5M_CONFIRM', f['kind'], f"{seq_n:04d}_{int(f['score'])}_{sym}_{side}_{tag}_{stamp}_5M.png"); os.makedirs(os.path.dirname(path), exist_ok=True)
+                            try:
+                                saved = draw_5m_confirmation(sym, h, f, (main_n if is_main else near_n) + 1, f['_m5'], path); how = 'separate 1H+5M confirmation screenshot' if saved else 'FAIL'
+                            except Exception as e:
+                                LAST_ERROR[0] = f'5M confirmation chart {sym}: {e!r}'
+                                saved, how = (False, 'FAIL')
+                        else:
+                            path = os.path.join(folder, f['kind'], f"{seq_n:04d}_{int(f['score'])}_{sym}_{side}_{tag}_{stamp}.png"); saved, how = save_shot(sym, h, f, (main_n if is_main else near_n) + 1, path)
+                        if saved and is_main and (shown_by.get(f['kind'], 0) < MAX_SHOW_PER):
+                            shown_by[f['kind']] = shown_by.get(f['kind'], 0) + 1; display(HTML(f"<b style='font:16px system-ui'>{sym} &middot; {side} &middot; {f['kind']} &middot; Match {f['score']:.0f}%</b>")); display(Image(filename=path))
+                        if not saved:
+                            errors += 1
+                        if is_main:
+                            main_n += 1
+                        else:
+                            near_n += 1
+                        info = extra_info(h, f); rows.append({'Signal Type': signal_type, 'Match%': round(f['score'], 1), 'Structure': f['kind'], 'Folder': folder, 'Coin': sym, 'Side': side, 'Level': fp(f['level']), 'Rejection IST': ist(h['time'].iloc[f['rej_i']] + SEC_1H), 'Signal IST': ist(signal_ts), 'RSI': round(float(rsi_wilder(h['close'], RSI_PERIOD).iloc[f['conf_i']]), 1), 'Retest ATR': round(f['dist_atr'], 2), 'Retrace%': round(f['retrace'] * 100) if 'retrace' in f else '', 'Wave2/Wave1': round(f['d2_d1'], 2) if 'd2_d1' in f else '', 'Depth ATR': round(f['depth_atr'], 1) if 'depth_atr' in f else '', 'Touches': f.get('n_touch', ''), 'Momentum': info['grade'], 'Body ATR': round(info['body_atr'], 2), 'Vol x': round(info['vol_x'], 2) if np.isfinite(info['vol_x']) else '', 'Paas ka level': info['nearest'], 'Warning': info['warn'], 'Shot': how, 'Image': path if saved else '', **{f's_{kk}': round(vv, 2) for kk, vv in f['parts'].items()}})
+                        send_telegram_alerts(pd.DataFrame(rows[-1:]))
+                    except Exception as e:
                         errors += 1
-                    if is_main:
-                        main_n += 1
-                    else:
-                        near_n += 1
-                    rows.append({'Signal Type': signal_type, 'Match%': round(f['score'], 1), 'Structure': f['kind'], 'Folder': folder, 'Coin': sym, 'Side': side, 'Level': fp(f['level']), 'Rejection IST': ist(h['time'].iloc[f['rej_i']] + SEC_1H), 'Signal IST': ist(signal_ts), 'RSI': round(float(rsi_wilder(h['close'], RSI_PERIOD).iloc[f['conf_i']]), 1), 'Retest ATR': round(f['dist_atr'], 2), 'Retrace%': round(f['retrace'] * 100) if 'retrace' in f else '', 'Wave2/Wave1': round(f['d2_d1'], 2) if 'd2_d1' in f else '', 'Depth ATR': round(f['depth_atr'], 1) if 'depth_atr' in f else '', 'Touches': f.get('n_touch', ''), 'Momentum': extra_info(h, f)['grade'], 'Body ATR': round(extra_info(h, f)['body_atr'], 2), 'Vol x': round(extra_info(h, f)['vol_x'], 2) if np.isfinite(extra_info(h, f)['vol_x']) else '', 'Paas ka level': extra_info(h, f)['nearest'], 'Warning': extra_info(h, f)['warn'], 'Shot': how, 'Image': path if saved else '', **{f's_{kk}': round(vv, 2) for kk, vv in f['parts'].items()}})
-                    send_telegram_alerts(pd.DataFrame(rows[-1:]))
+                        sig_failed.append(f"{sym} {f.get('signal_type', '1H')} {f.get('kind', '?')}: {e!r}")
+                        LAST_ERROR[0] = f'signal {sym}: {e!r}'
             board.update(summary(k, len(symbols), main_n, near_n, missing, errors))
     board.update(summary(len(symbols), len(symbols), main_n, near_n, missing, errors, finished=True)); out = pd.DataFrame(rows).sort_values('Match%', ascending=False) if rows else pd.DataFrame(); out.to_csv('structure_matches.csv', index=False); send_telegram_alerts(out); show_copy_tokens(out)
     if len(out) and 'Warning' in out.columns:
@@ -876,6 +919,18 @@ def run_scan_once():
                 for p_ in sub_.sort_values('Match%', ascending=False)['Image'].head(2):
                     if p_ and os.path.exists(p_):
                         display(Image(filename=p_))
+    for sym_, why_ in sorted(failed.items()):
+        print(f'FAILED coin {sym_}: {why_}')
+    for sym_, why_ in sorted(PARTIAL.items()):
+        print(f'PARTIAL coin {sym_}: {why_}')
+    for why_ in sig_failed:
+        print(f'FAILED signal {why_}')
+    if skipped:
+        print('SKIPPED (150 se kam candles): ' + ', '.join(sorted(skipped)))
+    status = 'FAILED' if not scanned else 'DEGRADED' if failed or PARTIAL or sig_failed else 'HEALTHY'
+    print(f'SCAN STATUS: {status} | total {len(symbols)} | scanned {scanned} | skipped {len(skipped)} | failed {len(failed)} | partial {len(PARTIAL)} | failed signals {len(sig_failed)}')
+    if status == 'FAILED':
+        raise SystemExit(1)
 
 if __name__ == '__main__':
     run_scan_once()
