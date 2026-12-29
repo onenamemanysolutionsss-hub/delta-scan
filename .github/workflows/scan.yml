@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       selftest:
-        description: "Telegram test bhejo, phir jaan-boojh kar fail karo"
+        description: "Offline Telegram self-test (kuch nahi bhejta), phir jaan-boojh kar fail karo"
         type: boolean
         default: false
       hangtest:
@@ -69,8 +69,6 @@ jobs:
           exit 1
         env:
           MPLBACKEND: Agg
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID }}
       - run: echo "SCAN_START=$(date +%s)" >> "$GITHUB_ENV"
       - run: |
           if [ "$HANGTEST" = "true" ]; then sleep 600; else python scanner.py; fi
