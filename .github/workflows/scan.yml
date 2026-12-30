@@ -30,8 +30,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          active=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scan.yml --event workflow_dispatch --limit 20 \
-            --json status --jq '[.[] | select(.status != "completed")] | length') || active=unknown
+          # Query fail ho to 3 baar try; teeno fail hon tabhi "unknown" (tab bhi restart try hota hai)
+          for pause in 10 20 0; do
+            active=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scan.yml --event workflow_dispatch --limit 20 \
+              --json status --jq '[.[] | select(.status != "completed")] | length') && break
+            active=unknown
+            sleep "$pause"
+          done
           echo "Active chain runs: $active"
           if [ "$active" != "unknown" ] && [ "$active" -gt 0 ]; then
             echo "Chain chal rahi hai, kuch nahi karna."
