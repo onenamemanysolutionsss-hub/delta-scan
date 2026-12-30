@@ -61,6 +61,27 @@ def _telegram_post(method, **kwargs):
         print(f'Telegram {method} failed: {type(exc).__name__}')
         return False, 0
 
+# Telegram slow ho to scan step (8 min) na toote: ek run mein screenshot par 90s, text par alag 30s,
+# aur run shuru hone ke 390s baad naya send nahi. Text ka alag time, taaki screenshot use na kha jayein.
+TELEGRAM_BUDGET = {'text': 30, 'photo': 90}
+TELEGRAM_CLOCK = {'text': 0.0, 'photo': 0.0, 'stop_at': None}
+
+def telegram_new_run():
+    TELEGRAM_CLOCK.update(text=0.0, photo=0.0, stop_at=time.monotonic() + 390)
+
+def _telegram_left(kind):
+    left = TELEGRAM_BUDGET[kind] - TELEGRAM_CLOCK[kind]
+    if TELEGRAM_CLOCK['stop_at'] is not None:
+        left = min(left, TELEGRAM_CLOCK['stop_at'] - time.monotonic())
+    return left
+
+def _timed(kind, func, *args, **kwargs):
+    start = time.monotonic()
+    try:
+        return func(*args, **kwargs)
+    finally:
+        TELEGRAM_CLOCK[kind] += time.monotonic() - start
+
 def send_telegram_alerts(signal_df):
     """Text aur screenshot alag track hote hain; screenshot fail ho to agle scan mein sirf wahi dobara."""
     state = _load_telegram_state()
@@ -74,34 +95,45 @@ def send_telegram_alerts(signal_df):
         if not entry['photo_sent'] and not entry.get('photo_unknown'):
             entry['photo'] = _read_shot(str(row.get('Image', ''))) or entry.get('photo', '')
     done = 0
+    # pehle saare naye text, taaki atke hue screenshot naye signal ko na rokein
     for key, entry in state.items():
-        if entry['photo_sent'] or entry.get('photo_unknown'):
+        if entry['photo_sent'] or entry.get('photo_unknown') or entry['text_sent'] or _telegram_left('text') <= 0:
             continue
-        if not entry['text_sent']:
-            ok, _ = _telegram_post('sendMessage', data={'chat_id': TELEGRAM_CHAT_ID, 'text': entry['msg'], 'parse_mode': 'HTML'}, timeout=20)
-            if not ok:
-                continue
+        ok, _ = _timed('text', _telegram_post, 'sendMessage', data={'chat_id': TELEGRAM_CHAT_ID, 'text': entry['msg'], 'parse_mode': 'HTML'}, timeout=20)
+        if ok:
             entry['text_sent'] = True
             _save_telegram_state(state)
+    # phir screenshot: jo kam baar fail hue wo pehle, taaki ek atka screenshot baaki ko hamesha na roke
+    for key, entry in sorted(state.items(), key=lambda kv: kv[1].get('tries', 0)):
+        if entry['photo_sent'] or entry.get('photo_unknown') or not entry['text_sent']:
+            continue
         if not _valid_shot(entry.get('photo')):
             entry.pop('photo', None)
             print(f'Telegram: screenshot missing/khali/kharab, pending: {key}')
             continue
         for attempt in range(1, 4):
-            ok, retry_after = _telegram_post('sendPhoto', data={'chat_id': TELEGRAM_CHAT_ID, 'caption': entry['caption'], 'parse_mode': 'HTML'}, files={'photo': ('chart.png', base64.b64decode(entry['photo']), 'image/png')}, timeout=60)
+            if _telegram_left('photo') <= 0:
+                break
+            ok, retry_after = _timed('photo', _telegram_post, 'sendPhoto', data={'chat_id': TELEGRAM_CHAT_ID, 'caption': entry['caption'], 'parse_mode': 'HTML'}, files={'photo': ('chart.png', base64.b64decode(entry['photo']), 'image/png')}, timeout=60)
             if ok:
                 state[key] = {'text_sent': True, 'photo_sent': True}
                 _save_telegram_state(state)
                 done += 1
                 break
+            entry['tries'] = entry.get('tries', 0) + 1
             if attempt < 3:
-                time.sleep(min(retry_after or 2 * attempt, 30))
+                wait = min(retry_after or 2 * attempt, 30)
+                if wait >= _telegram_left('photo'):
+                    break
+                _timed('photo', time.sleep, wait)
     _save_telegram_state(state)
     pending = sum(1 for e in state.values() if not e['photo_sent'] and not e.get('photo_unknown'))
     unknown = sum(1 for e in state.values() if e.get('photo_unknown'))
     if unknown:
         print(f'Telegram: {unknown} purane record ka screenshot status unknown (dobara nahi bheja jayega).')
     print(f'Telegram: {done} signal(s) fully delivered; {pending} pending; duplicates skipped.')
+    if pending and (_telegram_left('photo') <= 0 or _telegram_left('text') <= 0):
+        print(f"Telegram: time limit (text {TELEGRAM_CLOCK['text']:.0f}s, screenshot {TELEGRAM_CLOCK['photo']:.0f}s), baaki agle run mein jayenge.")
 
 def show_copy_tokens(signal_df):
     """Signal wale tokens: tap karte hi copy."""
@@ -149,6 +181,7 @@ def run_scan_once():
         shutil.rmtree(d_, ignore_errors=True); os.makedirs(d_)
 
     # 8-min step limit ke andar rehne ke liye: 300s ke baad retry nahi, 360s ke baad naya coin / 5M search nahi
+    telegram_new_run()
     T0 = time.time(); RETRY_UNTIL, STOP_AT = (T0 + 300, T0 + 360); RETRY_WAITS = (2, 4, 8); PARTIAL = {}
 
     def api_get(path, params):
