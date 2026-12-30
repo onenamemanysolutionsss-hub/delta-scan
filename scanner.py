@@ -324,13 +324,18 @@ def run_scan_once():
             return (None, None)
         return (m, min(hits, key=lambda g: (g['rej_i'], -g['score'])))
 
+    def flat_marks(ax, d):
+        """open=high=low=close wali candle ki height 0 hoti hai aur dikhti nahi; use usi bhav par chhoti grey dash se dikhao. Sirf drawing."""
+        x = d[(d.open == d.close) & (d.high == d.low)]
+        ax.hlines(x.close, x.index - 0.35, x.index + 0.35, colors='#6b7280', linewidth=1.2)
+
     def draw_5m_confirmation(sym, h, f, num, m5, path):
         """Upar 1H rejection, neeche 5M ka apna level aur 5M rejection candle."""
         s = f['s']; side = 'LONG' if s == 1 else 'SHORT'; r = int(f['rej_i']); g = f['setup_5m']; j = int(g['rej_i']); level = float(g['level'])
         v0 = max(0, r - 40); v = h.iloc[v0:r + 4].reset_index(drop=True); a = max(0, j - 90); mv = m5.iloc[a:j + 6].reset_index(drop=True)
         fig, (ax, ax5) = plt.subplots(2, 1, figsize=(12, 10.5), gridspec_kw={'height_ratios': [1, 1.25]})
         for axis, d in ((ax, v), (ax5, mv)):
-            col = np.where(d.close >= d.open, '#14956b', '#d33f49'); axis.vlines(d.index, d.low, d.high, colors=col, linewidth=1); axis.bar(d.index, (d.close - d.open).abs(), bottom=d[['open', 'close']].min(axis=1), color=col, width=0.7); axis.grid(alpha=0.15)
+            col = np.where(d.close >= d.open, '#14956b', '#d33f49'); axis.vlines(d.index, d.low, d.high, colors=col, linewidth=1); axis.bar(d.index, (d.close - d.open).abs(), bottom=d[['open', 'close']].min(axis=1), color=col, width=0.7); flat_marks(axis, d); axis.grid(alpha=0.15)
         ax.plot(v.index, h['close'].rolling(100).mean().iloc[v0:r + 4].to_numpy(), color='#8b5cf6', label='1H MA100'); ax.axvline(r - v0, color='#e0861a', linewidth=12, alpha=0.2, zorder=0, label='1H REJECTION'); ax.legend(loc='upper left', fontsize=8); ax.set_title(f'{sym} 1H | {side} | rejection candle', fontsize=11, fontweight='bold')
         ax5.axhline(level, color='black', linestyle='--', linewidth=1.6, label=f"5M {g['kind']} level {fp(level)}"); ax5.plot(mv.index, m5['close'].rolling(100).mean().iloc[a:j + 6].to_numpy(), color='#8b5cf6', label='5M MA100')
         if 'ma_n' in g:
@@ -340,7 +345,7 @@ def run_scan_once():
         fig.suptitle(f"5M SIGNAL #{num} | {sym} | {side} | {ist(f['signal_time'])} IST", fontsize=13, fontweight='bold'); fig.tight_layout(rect=[0, 0, 1, 0.95]); fig.savefig(path, dpi=110); plt.close(fig); return os.path.getsize(path) > 0
 
     def draw(sym, h, f, num, m5):
-        s = f['s']; a = max(0, f['peak_i'] - 25); b = min(len(h), f['conf_i'] + 16); v = h.iloc[a:b].reset_index(drop=True); col = np.where(v.close >= v.open, '#14956b', '#d33f49'); fig, (ax, ax5) = plt.subplots(2, 1, figsize=(11, 11.5), gridspec_kw={'height_ratios': [1.15, 1]}); ax.vlines(v.index, v.low, v.high, colors=col, linewidth=1); ax.bar(v.index, (v.close - v.open).abs(), bottom=v[['open', 'close']].min(axis=1), color=col, width=0.7); lvl = f['level']; x0 = max(0, f['level_i'] - a); ax.hlines(lvl, x0, len(v) + 3, colors='black', linewidth=2); ax.text(len(v) + 3.2, lvl, f' Level {fp(lvl)}', va='center', fontsize=9, fontweight='bold'); ma100_view = h['close'].rolling(100).mean().iloc[a:b].reset_index(drop=True); ax.plot(v.index, ma100_view, color='#8b5cf6', linewidth=1.5, label='1H MA100 (structure filter)'); ax.legend(loc='upper left', fontsize=8)
+        s = f['s']; a = max(0, f['peak_i'] - 25); b = min(len(h), f['conf_i'] + 16); v = h.iloc[a:b].reset_index(drop=True); col = np.where(v.close >= v.open, '#14956b', '#d33f49'); fig, (ax, ax5) = plt.subplots(2, 1, figsize=(11, 11.5), gridspec_kw={'height_ratios': [1.15, 1]}); ax.vlines(v.index, v.low, v.high, colors=col, linewidth=1); ax.bar(v.index, (v.close - v.open).abs(), bottom=v[['open', 'close']].min(axis=1), color=col, width=0.7); flat_marks(ax, v); lvl = f['level']; x0 = max(0, f['level_i'] - a); ax.hlines(lvl, x0, len(v) + 3, colors='black', linewidth=2); ax.text(len(v) + 3.2, lvl, f' Level {fp(lvl)}', va='center', fontsize=9, fontweight='bold'); ma100_view = h['close'].rolling(100).mean().iloc[a:b].reset_index(drop=True); ax.plot(v.index, ma100_view, color='#8b5cf6', linewidth=1.5, label='1H MA100 (structure filter)'); ax.legend(loc='upper left', fontsize=8)
 
         def lab(txt, i, y, dy, color='#2e9e1f'):
             ax.annotate(txt, (i, y), xytext=(0, dy), textcoords='offset points', ha='center', color='white', fontsize=15, fontweight='bold', bbox=dict(boxstyle='round,pad=0.35', fc=color, ec='none'), arrowprops=dict(arrowstyle='->', color=color))
@@ -351,7 +356,7 @@ def run_scan_once():
         if m5 is None or len(m5) < 20:
             ax5.text(0.5, 0.5, '5M data nahi mila', ha='center', va='center', transform=ax5.transAxes)
         else:
-            mv = m5.reset_index(drop=True); c5 = np.where(mv.close >= mv.open, 'green', 'red'); ax5.vlines(mv.index, mv.low, mv.high, colors=c5, linewidth=0.9); ax5.bar(mv.index, (mv.close - mv.open).abs(), bottom=mv[['open', 'close']].min(axis=1), color=c5, width=0.7); ax5.plot(mv['ma21'], color='#2a6fdb', linewidth=1.3, label='5M MA21'); ax5.axhline(lvl, color='black', linewidth=1.8, label=f'1H level {fp(lvl)}'); times = mv['time'].to_numpy()
+            mv = m5.reset_index(drop=True); c5 = np.where(mv.close >= mv.open, 'green', 'red'); ax5.vlines(mv.index, mv.low, mv.high, colors=c5, linewidth=0.9); ax5.bar(mv.index, (mv.close - mv.open).abs(), bottom=mv[['open', 'close']].min(axis=1), color=c5, width=0.7); flat_marks(ax5, mv); ax5.plot(mv['ma21'], color='#2a6fdb', linewidth=1.3, label='5M MA21'); ax5.axhline(lvl, color='black', linewidth=1.8, label=f'1H level {fp(lvl)}'); times = mv['time'].to_numpy()
 
             def span(i1h, color, name, dx):
                 t0_ = int(h['time'].iloc[i1h]); i0 = int(np.searchsorted(times, t0_)); i1 = int(np.searchsorted(times, t0_ + SEC_1H))
@@ -614,7 +619,7 @@ def run_scan_once():
         return list(best.values())
 
     def draw_trend(sym, h, f, num, m5):
-        s = f['s']; side = 'LONG' if s == 1 else 'SHORT'; up = 1 if s == -1 else -1; pi = f['peak_i']; a = max(0, pi - 15); b = min(len(h), f['conf_i'] + 16); v = h.iloc[a:b].reset_index(drop=True); col = np.where(v.close >= v.open, '#14956b', '#d33f49'); fig, (ax, ax5) = plt.subplots(2, 1, figsize=(11, 11.5), gridspec_kw={'height_ratios': [1.15, 1]}); ax.vlines(v.index, v.low, v.high, colors=col, linewidth=1); ax.bar(v.index, (v.close - v.open).abs(), bottom=v[['open', 'close']].min(axis=1), color=col, width=0.7); ma100_view = h['close'].rolling(100).mean().iloc[a:b].reset_index(drop=True); ax.plot(v.index, ma100_view, color='#8b5cf6', linewidth=1.5, label='1H MA100 (structure filter)'); xs = np.arange(pi - a, f['conf_i'] - a + 10); is_ret = f['kind'].startswith('RETEST'); is_lvl = f['kind'] == 'LEVEL' or is_ret; is_ma = f['kind'].startswith('MA'); line_name = f"LEVEL + MA{f['ma_n']} RETEST" if is_ret else f['kind'] + ' BOUNCE' if is_ma else 'HORIZONTAL LEVEL' if is_lvl else 'TRENDLINE PULLBACK' if f['kind'] == 'TREND_PB' else 'TRENDLINE'
+        s = f['s']; side = 'LONG' if s == 1 else 'SHORT'; up = 1 if s == -1 else -1; pi = f['peak_i']; a = max(0, pi - 15); b = min(len(h), f['conf_i'] + 16); v = h.iloc[a:b].reset_index(drop=True); col = np.where(v.close >= v.open, '#14956b', '#d33f49'); fig, (ax, ax5) = plt.subplots(2, 1, figsize=(11, 11.5), gridspec_kw={'height_ratios': [1.15, 1]}); ax.vlines(v.index, v.low, v.high, colors=col, linewidth=1); ax.bar(v.index, (v.close - v.open).abs(), bottom=v[['open', 'close']].min(axis=1), color=col, width=0.7); flat_marks(ax, v); ma100_view = h['close'].rolling(100).mean().iloc[a:b].reset_index(drop=True); ax.plot(v.index, ma100_view, color='#8b5cf6', linewidth=1.5, label='1H MA100 (structure filter)'); xs = np.arange(pi - a, f['conf_i'] - a + 10); is_ret = f['kind'].startswith('RETEST'); is_lvl = f['kind'] == 'LEVEL' or is_ret; is_ma = f['kind'].startswith('MA'); line_name = f"LEVEL + MA{f['ma_n']} RETEST" if is_ret else f['kind'] + ' BOUNCE' if is_ma else 'HORIZONTAL LEVEL' if is_lvl else 'TRENDLINE PULLBACK' if f['kind'] == 'TREND_PB' else 'TRENDLINE'
         if is_ma or is_ret:
             ma_line = h['close'].rolling(f['ma_n']).mean(); ax.plot(v.index, ma_line.iloc[a:b].reset_index(drop=True), color='black' if is_ma else '#d97706', linewidth=2.2 if is_ma else 1.8, label=f"1H MA{f['ma_n']}" + (f" | {f['n_touch']} touches" if is_ma else ''))
         if not is_ma:
@@ -650,7 +655,7 @@ def run_scan_once():
         if m5 is None or len(m5) < 20:
             ax5.text(0.5, 0.5, '5M data nahi mila', ha='center', va='center', transform=ax5.transAxes)
         else:
-            mv = m5.reset_index(drop=True); c5 = np.where(mv.close >= mv.open, 'green', 'red'); ax5.vlines(mv.index, mv.low, mv.high, colors=c5, linewidth=0.9); ax5.bar(mv.index, (mv.close - mv.open).abs(), bottom=mv[['open', 'close']].min(axis=1), color=c5, width=0.7); ax5.plot(mv['ma21'], color='#2a6fdb', linewidth=1.3, label='5M MA21'); times = mv['time'].to_numpy(); t_pi = int(h['time'].iloc[pi]); hx = pi + (times - t_pi) / SEC_1H
+            mv = m5.reset_index(drop=True); c5 = np.where(mv.close >= mv.open, 'green', 'red'); ax5.vlines(mv.index, mv.low, mv.high, colors=c5, linewidth=0.9); ax5.bar(mv.index, (mv.close - mv.open).abs(), bottom=mv[['open', 'close']].min(axis=1), color=c5, width=0.7); flat_marks(ax5, mv); ax5.plot(mv['ma21'], color='#2a6fdb', linewidth=1.3, label='5M MA21'); times = mv['time'].to_numpy(); t_pi = int(h['time'].iloc[pi]); hx = pi + (times - t_pi) / SEC_1H
             if is_ma or is_ret:
                 idx_ = np.clip(np.searchsorted(h['time'].to_numpy(), times, side='right') - 2, 0, len(h) - 1); ax5.plot(mv.index, h['close'].rolling(f['ma_n']).mean().to_numpy()[idx_], color='black' if is_ma else '#d97706', linewidth=1.8, label=f"1H MA{f['ma_n']}")
             if not is_ma:
@@ -811,14 +816,14 @@ def run_scan_once():
 
     def draw_basic(sym, h, f, num, m5):
         """Aakhri bachaav: saada 1H + 5M chart (rejection aur confirmation ke nishaan ke saath)."""
-        s = f['s']; side = 'LONG' if s == 1 else 'SHORT'; a = max(0, f['peak_i'] - 15); b = min(len(h), f['conf_i'] + 16); v = h.iloc[a:b].reset_index(drop=True); fig, (ax, ax5) = plt.subplots(2, 1, figsize=(11, 11.5)); col = np.where(v.close >= v.open, '#14956b', '#d33f49'); ax.vlines(v.index, v.low, v.high, colors=col, linewidth=1); ax.bar(v.index, (v.close - v.open).abs(), bottom=v[['open', 'close']].min(axis=1), color=col, width=0.7); ax.plot(v.index, h['close'].rolling(100).mean().iloc[a:b].reset_index(drop=True), color='#8b5cf6', linewidth=1.4, label='1H MA100'); ax.axvline(f['rej_i'] - a, color='#e0861a', linewidth=12, alpha=0.2, zorder=0, label='1H REJECTION')
+        s = f['s']; side = 'LONG' if s == 1 else 'SHORT'; a = max(0, f['peak_i'] - 15); b = min(len(h), f['conf_i'] + 16); v = h.iloc[a:b].reset_index(drop=True); fig, (ax, ax5) = plt.subplots(2, 1, figsize=(11, 11.5)); col = np.where(v.close >= v.open, '#14956b', '#d33f49'); ax.vlines(v.index, v.low, v.high, colors=col, linewidth=1); ax.bar(v.index, (v.close - v.open).abs(), bottom=v[['open', 'close']].min(axis=1), color=col, width=0.7); flat_marks(ax, v); ax.plot(v.index, h['close'].rolling(100).mean().iloc[a:b].reset_index(drop=True), color='#8b5cf6', linewidth=1.4, label='1H MA100'); ax.axvline(f['rej_i'] - a, color='#e0861a', linewidth=12, alpha=0.2, zorder=0, label='1H REJECTION')
         if REQUIRE_CONFIRMATION:
             ax.axvline(f['conf_i'] - a, color='#2a6fdb', linewidth=12, alpha=0.2, zorder=0, label='1H CONFIRMATION')
         ax.legend(loc='upper left', fontsize=8); ax.set_title(f"{sym} 1H | {side} | {f['kind']}", fontsize=11, fontweight='bold'); ax.grid(alpha=0.15)
         if m5 is None or len(m5) < 20:
             ax5.text(0.5, 0.5, '5M data nahi mila', ha='center', va='center', transform=ax5.transAxes)
         else:
-            mv = m5.reset_index(drop=True); c5 = np.where(mv.close >= mv.open, 'green', 'red'); ax5.vlines(mv.index, mv.low, mv.high, colors=c5, linewidth=0.9); ax5.bar(mv.index, (mv.close - mv.open).abs(), bottom=mv[['open', 'close']].min(axis=1), color=c5, width=0.7); times = mv['time'].to_numpy()
+            mv = m5.reset_index(drop=True); c5 = np.where(mv.close >= mv.open, 'green', 'red'); ax5.vlines(mv.index, mv.low, mv.high, colors=c5, linewidth=0.9); ax5.bar(mv.index, (mv.close - mv.open).abs(), bottom=mv[['open', 'close']].min(axis=1), color=c5, width=0.7); flat_marks(ax5, mv); times = mv['time'].to_numpy()
             for i1h, colr in ((f['rej_i'], '#e0861a'),) + (((f['conf_i'], '#2a6fdb'),) if REQUIRE_CONFIRMATION else ()):
                 t0_ = int(h['time'].iloc[i1h]); i0 = int(np.searchsorted(times, t0_)); i1 = int(np.searchsorted(times, t0_ + SEC_1H))
                 if i1 > i0:
