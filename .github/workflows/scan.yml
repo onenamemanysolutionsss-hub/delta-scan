@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Restart chain if it stopped
+        id: chain
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -36,12 +37,25 @@ jobs:
             echo "Chain chal rahi hai, kuch nahi karna."
             exit 0
           fi
+          if [ "$active" = "0" ]; then echo "stopped=true" >> "$GITHUB_OUTPUT"; fi
           for wait in 10 20 30 0; do
             gh workflow run scan.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" && exit 0
             sleep "$wait"
           done
           echo "::error::Chain restart nahi ho payi"
           exit 1
+      # Restart pehle, alert baad mein: alert mein kuch fail ho to bhi restart na ruke
+      - uses: actions/checkout@v4
+        if: ${{ !cancelled() && steps.chain.outputs.stopped == 'true' }}
+        continue-on-error: true
+      - name: Telegram alert - chain ruki thi
+        if: ${{ !cancelled() && steps.chain.outputs.stopped == 'true' }}
+        continue-on-error: true
+        run: python3 health_alert.py stopped "${{ steps.chain.outcome }}"
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID }}
 
   scan:
     if: github.event_name != 'schedule'
@@ -70,7 +84,8 @@ jobs:
         env:
           MPLBACKEND: Agg
       - run: echo "SCAN_START=$(date +%s)" >> "$GITHUB_ENV"
-      - run: |
+      - id: scan
+        run: |
           if [ "$HANGTEST" = "true" ]; then sleep 600; else python scanner.py; fi
         timeout-minutes: 8   # atka scan step fail ho, poora job cancel na ho
         env:
@@ -83,6 +98,30 @@ jobs:
         with:
           path: telegram_sent_signals.json
           key: sent-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Health alert ki alag state (signal wale cache ko na chhede)
+      - uses: actions/cache/restore@v4
+        if: ${{ !cancelled() && !inputs.selftest && !inputs.hangtest }}
+        continue-on-error: true
+        with:
+          path: health_state.json
+          key: health-${{ github.run_id }}
+          restore-keys: health-
+      - name: Telegram alert - scan FAILED
+        id: health
+        if: ${{ !cancelled() && !inputs.selftest && !inputs.hangtest }}
+        continue-on-error: true
+        run: python3 health_alert.py scan "${{ steps.scan.outcome }}"
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID }}
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.health.outputs.changed == 'true' }}
+        continue-on-error: true
+        with:
+          path: health_state.json
+          key: health-${{ github.run_id }}-${{ github.run_attempt }}
 
       # GitHub ka cron late/miss hota hai, isliye har run agla run khud shuru karta hai.
       # Band karne ke liye: Actions > delta-scan > ... > Disable workflow
