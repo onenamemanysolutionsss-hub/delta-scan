@@ -227,7 +227,7 @@ def run_scan_once():
     def get_symbols():
         if SYMBOLS:
             return list(dict.fromkeys(SYMBOLS))
-        rows = api_get('/v2/tickers', {'contract_types': 'perpetual_futures'}); rows = sorted(rows, key=lambda x: float(x.get('turnover_usd') or 0), reverse=True); return [x['symbol'] for x in rows[:TOP_N] if x.get('symbol')]
+        rows = api_get('/v2/tickers', {'contract_types': 'perpetual_futures'}); rows = sorted(rows, key=lambda x: float(x.get('turnover_usd') or 0), reverse=True); return [x['symbol'] for i, x in enumerate(rows) if x.get('symbol') and (i < TOP_N or 'xStock' in (x.get('tags') or []))]  # US stock tokens: volume kam ho to bhi scan
 
     def ist(ts, fmt='%d-%b %H:%M'):
         return pd.to_datetime(int(ts), unit='s', utc=True).tz_convert(IST).strftime(fmt)
